@@ -3,6 +3,12 @@ package com.music.app
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -17,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -167,15 +174,21 @@ fun MusicApp(library: Library, controller: PlayerController) {
         },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            when (tab) {
-                0 -> SearchScreen(library, controller, refresh)
-                1 -> SavedScreen(library, controller, refresh) { refresh++ }
-                2 -> PlaylistsScreen(library, controller, refresh) { refresh++ }
+            Crossfade(targetState = tab, label = "tabs") { current ->
+                when (current) {
+                    0 -> SearchScreen(library, controller, refresh)
+                    1 -> SavedScreen(library, controller, refresh) { refresh++ }
+                    2 -> PlaylistsScreen(library, controller, refresh) { refresh++ }
+                }
             }
         }
     }
 
-    if (showFullPlayer) {
+    AnimatedVisibility(
+        visible = showFullPlayer,
+        enter = fadeIn() + slideInVertically { it / 4 },
+        exit = fadeOut() + slideOutVertically { it / 4 },
+    ) {
         FullPlayer(library, controller, onClose = { showFullPlayer = false }, refresh = { refresh++ })
     }
 }
@@ -409,6 +422,10 @@ fun PlaylistsScreen(library: Library, controller: PlayerController, refresh: Int
                         Text(pl.name, fontWeight = FontWeight.Medium)
                         Text("${pl.songIds.size} songs", color = Color.Gray, fontSize = 12.sp)
                     }
+                    IconButton(onClick = {
+                        val playlist = library.playlistSongs(pl.name).shuffled()
+                        playlist.firstOrNull()?.let { first -> controller.play(first, playlist) }
+                    }) { Icon(Icons.Rounded.Shuffle, "Shuffle playlist", tint = Color.White) }
                 }
             }
         }
@@ -456,22 +473,22 @@ fun MiniPlayer(song: SavedSong, controller: PlayerController, onExpand: () -> Un
 @Composable
 fun FullPlayer(library: Library, controller: PlayerController, onClose: () -> Unit, refresh: () -> Unit) {
     val song = controller.current ?: return
-    val saved = remember(song.id, refresh) { library.isSaved(song.id) }
+    var saved by remember(song.id) { mutableStateOf(library.isSaved(song.id)) }
     var addDialog by remember { mutableStateOf(false) }
     var newPlaylist by remember { mutableStateOf("") }
 
     BackHandler(onBack = onClose)
-    Surface(Modifier.fillMaxSize(), color = Color(0xFF101014)) {
-        Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    Surface(Modifier.fillMaxSize().statusBarsPadding(), color = Color(0xFF101014), contentColor = Color.White) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, null, tint = Color.White) }
                 Text("Now Playing", color = Color.White, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.size(48.dp))
             }
-            Spacer(Modifier.height(16.dp))
-            Artwork(song.thumbnail, 260.dp)
-            Spacer(Modifier.height(24.dp))
-            Text(song.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Artwork(song.thumbnail, 260.dp)
+            }
+            Text(song.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(song.artist, color = Color.Gray)
             Spacer(Modifier.height(16.dp))
             Slider(
@@ -489,7 +506,7 @@ fun FullPlayer(library: Library, controller: PlayerController, onClose: () -> Un
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                IconButton(onClick = { library.toggle(song); refresh() }) {
+                IconButton(onClick = { library.toggle(song); saved = !saved; refresh() }) {
                     Icon(
                         if (saved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         "Save", tint = if (saved) Color(0xFF0A84FF) else Color.White,
