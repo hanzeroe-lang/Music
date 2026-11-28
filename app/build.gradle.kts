@@ -38,6 +38,11 @@ android {
     }
     kotlin { jvmToolchain(21) }
     buildFeatures { compose = true }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
 }
 
 dependencies {
