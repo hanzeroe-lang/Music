@@ -1,6 +1,7 @@
 package com.music.app
 
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -65,14 +66,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.music.innertube.SearchFilter
 import com.music.innertube.YouTube
 import com.music.innertube.models.PlaylistItem
 import com.music.innertube.models.SongItem
+import com.music.innertube.models.YouTubeLocale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Match MusiOS: the innertube client needs a valid locale and visitor id,
+        // otherwise YouTube rejects every request with 403.
+        YouTube.locale = YouTubeLocale(
+            gl = Locale.getDefault().country.takeIf { it.isNotBlank() } ?: "US",
+            hl = Locale.getDefault().language.takeIf { it.isNotBlank() } ?: "en",
+        )
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { YouTube.refreshVisitorData() }
+                .onFailure { Log.e("MusicApp", "visitor data failed", it) }
+        }
         val library = Library(applicationContext)
         val controller = PlayerController(applicationContext)
         setContent {
@@ -176,14 +194,29 @@ fun SearchScreen(library: Library, controller: PlayerController, refresh: Int) {
         }
         delay(350)
         busy = true
-        val result = runCatching { YouTube.searchSummary(query).getOrThrow() }
-        busy = false
-        result.onSuccess { page ->
-            val items = page.summaries.flatMap { it.items }
+        val summary = runCatching { YouTube.searchSummary(query).getOrThrow() }
+            .onFailure { Log.e("MusicSearch", "summary failed", it) }
+            .getOrNull()
+        if (summary != null) {
+            val items = summary.summaries.flatMap { it.items }
             songs = items.filterIsInstance<SongItem>()
             playlists = items.filterIsInstance<PlaylistItem>()
             message = if (songs.isEmpty() && playlists.isEmpty()) "Nothing found" else null
-        }.onFailure { message = "Search failed: ${it.message}" }
+        } else {
+            // Filtered search uses the same WEB_REMIX client as MusiOS and is
+            // more tolerant of summary-page layout changes.
+            val songResult = runCatching { YouTube.search(query, SearchFilter.FILTER_SONG).getOrThrow() }
+                .onFailure { Log.e("MusicSearch", "song search failed", it) }.getOrNull()
+            val playlistResult = runCatching {
+                YouTube.search(query, SearchFilter.FILTER_FEATURED_PLAYLIST).getOrThrow()
+            }.onFailure { Log.e("MusicSearch", "playlist search failed", it) }.getOrNull()
+            songs = songResult?.items?.filterIsInstance<SongItem>().orEmpty()
+            playlists = playlistResult?.items?.filterIsInstance<PlaylistItem>().orEmpty()
+            message = if (songs.isEmpty() && playlists.isEmpty()) {
+                "Search failed: ${songResult?.let { "ok" } ?: "no results"}"
+            } else null
+        }
+        busy = false
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {

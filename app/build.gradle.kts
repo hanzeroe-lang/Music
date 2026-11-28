@@ -11,8 +11,8 @@ android {
         applicationId = "com.music.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10000
-        versionName = "1.0.0"
+        versionCode = 10100
+        versionName = "1.0.1"
     }
 
     signingConfigs {
@@ -54,4 +54,5 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     coreLibraryDesugaring(libs.desugaring)
+    testImplementation("junit:junit:4.13.2")
 }
