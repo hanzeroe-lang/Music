@@ -1,0 +1,402 @@
+package com.music.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import com.music.innertube.YouTube
+import com.music.innertube.models.PlaylistItem
+import com.music.innertube.models.SongItem
+import kotlinx.coroutines.delay
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val library = Library(applicationContext)
+        val controller = PlayerController(applicationContext)
+        setContent {
+            MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
+                primary = Color(0xFF0A84FF),
+                secondary = Color(0xFF0A84FF),
+            )) {
+                Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0B0E)) {
+                    MusicApp(library, controller)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MusicApp(library: Library, controller: PlayerController) {
+    var tab by remember { mutableStateOf(0) }
+    var showFullPlayer by remember { mutableStateOf(false) }
+    var refresh by remember { mutableStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            controller.tick()
+            delay(200)
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(
+                            painter = painterResource(R.drawable.kisetsu_logo),
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Music.", fontWeight = FontWeight.Bold)
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            Column {
+                controller.current?.let { song ->
+                    MiniPlayer(song, controller, onExpand = { showFullPlayer = true })
+                }
+                NavigationBar(containerColor = Color(0xFF131318)) {
+                    NavigationBarItem(
+                        selected = tab == 0,
+                        onClick = { tab = 0 },
+                        icon = { Icon(Icons.Rounded.Search, null) },
+                        label = { Text("Search") },
+                    )
+                    NavigationBarItem(
+                        selected = tab == 1,
+                        onClick = { tab = 1 },
+                        icon = { Icon(Icons.Rounded.FavoriteBorder, null) },
+                        label = { Text("Saved") },
+                    )
+                    NavigationBarItem(
+                        selected = tab == 2,
+                        onClick = { tab = 2 },
+                        icon = { Icon(Icons.Rounded.PlaylistPlay, null) },
+                        label = { Text("Playlists") },
+                    )
+                }
+            }
+        },
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (tab) {
+                0 -> SearchScreen(library, controller, refresh)
+                1 -> SavedScreen(library, controller, refresh) { refresh++ }
+                2 -> PlaylistsScreen(library, controller, refresh) { refresh++ }
+            }
+        }
+    }
+
+    if (showFullPlayer) {
+        FullPlayer(library, controller, onClose = { showFullPlayer = false }, refresh = { refresh++ })
+    }
+}
+
+@Composable
+fun SearchScreen(library: Library, controller: PlayerController, refresh: Int) {
+    var query by remember { mutableStateOf("") }
+    var songs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
+    var playlists by remember { mutableStateOf<List<PlaylistItem>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var type by remember { mutableStateOf(0) } // 0 songs, 1 playlists
+
+    LaunchedEffect(query, type) {
+        if (query.isBlank()) {
+            songs = emptyList(); playlists = emptyList(); message = null
+            return@LaunchedEffect
+        }
+        delay(350)
+        busy = true
+        val result = runCatching { YouTube.searchSummary(query).getOrThrow() }
+        busy = false
+        result.onSuccess { page ->
+            val items = page.summaries.flatMap { it.items }
+            songs = items.filterIsInstance<SongItem>()
+            playlists = items.filterIsInstance<PlaylistItem>()
+            message = if (songs.isEmpty() && playlists.isEmpty()) "Nothing found" else null
+        }.onFailure { message = "Search failed: ${it.message}" }
+    }
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text(if (type == 0) "Search songs" else "Search playlists") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row {
+            listOf("Songs", "Playlists").forEachIndexed { index, label ->
+                Text(
+                    label,
+                    color = if (type == index) Color(0xFF0A84FF) else Color.Gray,
+                    fontWeight = if (type == index) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.padding(end = 16.dp).clickable { type = index },
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        when {
+            busy -> Box(Modifier.fillMaxWidth(), Alignment.Center) { CircularProgressIndicator() }
+            message != null -> Text(message!!, color = Color.Gray, modifier = Modifier.padding(16.dp))
+            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (type == 0) {
+                    items(songs) { song ->
+                        SongRow(song.title, song.artists.joinToString { it.name }, song.thumbnail,
+                            saved = library.isSaved(song.id),
+                            onClick = {
+                                val saved = SavedSong(song.id, song.title, song.artists.joinToString { it.name }, song.thumbnail)
+                                controller.play(saved, songs.map { SavedSong(it.id, it.title, it.artists.joinToString { a -> a.name }, it.thumbnail) })
+                            },
+                            onSave = { library.toggle(SavedSong(song.id, song.title, song.artists.joinToString { it.name }, song.thumbnail)) },
+                        )
+                    }
+                } else {
+                    items(playlists) { pl ->
+                        SongRow(pl.title, pl.author?.name ?: "Playlist", pl.thumbnail, saved = false,
+                            onClick = {}, onSave = {})
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SongRow(
+    title: String, subtitle: String, art: String?, saved: Boolean,
+    onClick: () -> Unit, onSave: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick).padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Artwork(art, 48.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = Color.Gray, fontSize = 12.sp, maxLines = 1)
+        }
+        IconButton(onClick = onSave) {
+            Icon(if (saved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, null,
+                tint = if (saved) Color(0xFF0A84FF) else Color.Gray)
+        }
+    }
+}
+
+@Composable
+fun Artwork(url: String?, size: androidx.compose.ui.unit.Dp) {
+    if (url.isNullOrBlank()) {
+        Box(Modifier.size(size).clip(RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+            Image(painterResource(R.drawable.kisetsu_logo), null, Modifier.size(size / 2))
+        }
+    } else {
+        AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.size(size).clip(RoundedCornerShape(8.dp)))
+    }
+}
+
+@Composable
+fun SavedScreen(library: Library, controller: PlayerController, refresh: Int, onChange: () -> Unit) {
+    val songs = remember(refresh) { library.songs() }
+    if (songs.isEmpty()) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) { Text("No saved songs yet — save one from Search", color = Color.Gray) }
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(songs) { song ->
+            SongRow(song.title, song.artist, song.thumbnail, saved = true,
+                onClick = { controller.play(song, songs) },
+                onSave = { library.toggle(song); onChange() })
+        }
+    }
+}
+
+@Composable
+fun PlaylistsScreen(library: Library, controller: PlayerController, refresh: Int, onChange: () -> Unit) {
+    val playlists = remember(refresh) { library.playlists() }
+    var newName by remember { mutableStateOf("") }
+    var dialog by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<String?>(null) }
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = newName, onValueChange = { newName = it }, label = { Text("New playlist") },
+                singleLine = true, modifier = Modifier.weight(1f))
+            IconButton(onClick = {
+                library.createPlaylist(newName); newName = ""; dialog = false; onChange()
+            }) { Icon(Icons.Rounded.Add, null) }
+        }
+        Spacer(Modifier.height(12.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(playlists) { pl ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                    .clickable { selected = pl.name }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.PlaylistPlay, null, tint = Color(0xFF0A84FF))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(pl.name, fontWeight = FontWeight.Medium)
+                        Text("${pl.songIds.size} songs", color = Color.Gray, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    selected?.let { name ->
+        val songs = library.playlistSongs(name)
+        AlertDialog(
+            onDismissRequest = { selected = null },
+            title = { Text(name) },
+            text = {
+                LazyColumn {
+                    items(songs) { song ->
+                        Row(Modifier.fillMaxWidth().clickable { controller.play(song, songs) }.padding(8.dp)) {
+                            Text(song.title)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { selected = null }) { Text("Close") } },
+        )
+    }
+}
+
+@Composable
+fun MiniPlayer(song: SavedSong, controller: PlayerController, onExpand: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onExpand)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Artwork(song.thumbnail, 40.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+            Text(song.artist, maxLines = 1, color = Color.Gray, fontSize = 11.sp)
+        }
+        if (controller.loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        IconButton(onClick = { controller.toggle() }) {
+            Icon(if (controller.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null)
+        }
+    }
+}
+
+@Composable
+fun FullPlayer(library: Library, controller: PlayerController, onClose: () -> Unit, refresh: () -> Unit) {
+    val song = controller.current ?: return
+    val saved = remember(song.id, refresh) { library.isSaved(song.id) }
+    Surface(Modifier.fillMaxSize(), color = Color(0xFF101014)) {
+        Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                IconButton(onClick = onClose) { Icon(Icons.Rounded.ExpandLess, null) }
+                IconButton(onClick = { library.toggle(song); refresh() }) {
+                    Icon(if (saved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, null,
+                        tint = if (saved) Color(0xFF0A84FF) else Color.White)
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+            Artwork(song.thumbnail, 260.dp)
+            Spacer(Modifier.height(24.dp))
+            Text(song.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.artist, color = Color.Gray)
+            Spacer(Modifier.height(16.dp))
+            Slider(
+                value = controller.position.toFloat(),
+                valueRange = 0f..controller.duration.coerceAtLeast(1000).toFloat(),
+                onValueChange = { controller.seek(it.toLong()) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(ms(controller.position), color = Color.Gray, fontSize = 11.sp)
+                Text(ms(controller.duration), color = Color.Gray, fontSize = 11.sp)
+            }
+            Spacer(Modifier.height(24.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                IconButton(onClick = { controller.previous() }) { Icon(Icons.Rounded.SkipPrevious, null, Modifier.size(32.dp)) }
+                IconButton(onClick = { controller.toggle() }) {
+                    Icon(if (controller.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, Modifier.size(48.dp))
+                }
+                IconButton(onClick = { controller.next() }) { Icon(Icons.Rounded.SkipNext, null, Modifier.size(32.dp)) }
+            }
+            controller.error?.let { Text(it, color = Color.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp)) }
+        }
+    }
+}
+
+private fun ms(value: Long): String {
+    val total = value / 1000
+    return "%d:%02d".format(total / 60, total % 60)
+}
