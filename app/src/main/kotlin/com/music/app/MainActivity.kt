@@ -3,6 +3,7 @@ package com.music.app
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -186,6 +188,18 @@ fun SearchScreen(library: Library, controller: PlayerController, refresh: Int) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var type by remember { mutableStateOf(0) } // 0 songs, 1 playlists
+    var selectedPlaylist by remember { mutableStateOf<PlaylistItem?>(null) }
+    var playlistSongs by remember { mutableStateOf<List<SongItem>>(emptyList()) }
+    var playlistLoading by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedPlaylist) {
+        val pl = selectedPlaylist ?: return@LaunchedEffect
+        playlistLoading = true
+        val page = runCatching { YouTube.playlist(pl.id).getOrThrow() }
+            .onFailure { Log.e("MusicSearch", "playlist failed", it) }.getOrNull()
+        playlistSongs = page?.songs.orEmpty()
+        playlistLoading = false
+    }
 
     LaunchedEffect(query, type) {
         if (query.isBlank()) {
@@ -257,11 +271,63 @@ fun SearchScreen(library: Library, controller: PlayerController, refresh: Int) {
                 } else {
                     items(playlists) { pl ->
                         SongRow(pl.title, pl.author?.name ?: "Playlist", pl.thumbnail, saved = false,
-                            onClick = {}, onSave = {})
+                            onClick = { selectedPlaylist = pl }, onSave = {})
                     }
                 }
             }
         }
+    }
+
+    selectedPlaylist?.let { pl ->
+        AlertDialog(
+            onDismissRequest = { selectedPlaylist = null },
+            title = { Text(pl.title) },
+            text = {
+                if (playlistLoading) {
+                    Box(Modifier.fillMaxWidth(), Alignment.Center) { CircularProgressIndicator() }
+                } else {
+                    LazyColumn {
+                        items(playlistSongs) { song ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    controller.play(
+                                        SavedSong(song.id, song.title,
+                                            song.artists.joinToString { it.name }, song.thumbnail),
+                                        playlistSongs.map {
+                                            SavedSong(it.id, it.title,
+                                                it.artists.joinToString { a -> a.name }, it.thumbnail)
+                                        },
+                                    )
+                                }.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Artwork(song.thumbnail, 40.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(song.artists.joinToString { it.name }, color = Color.Gray, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (playlistSongs.isNotEmpty()) {
+                        val pick = playlistSongs.random()
+                        controller.play(
+                            SavedSong(pick.id, pick.title, pick.artists.joinToString { it.name }, pick.thumbnail),
+                            playlistSongs.shuffled().map {
+                                SavedSong(it.id, it.title, it.artists.joinToString { a -> a.name }, it.thumbnail)
+                            },
+                        )
+                    }
+                    selectedPlaylist = null
+                }) { Icon(Icons.Rounded.Shuffle, null); Spacer(Modifier.width(6.dp)); Text("Shuffle") }
+            },
+            dismissButton = { TextButton(onClick = { selectedPlaylist = null }) { Text("Close") } },
+        )
     }
 }
 
@@ -391,16 +457,18 @@ fun MiniPlayer(song: SavedSong, controller: PlayerController, onExpand: () -> Un
 fun FullPlayer(library: Library, controller: PlayerController, onClose: () -> Unit, refresh: () -> Unit) {
     val song = controller.current ?: return
     val saved = remember(song.id, refresh) { library.isSaved(song.id) }
+    var addDialog by remember { mutableStateOf(false) }
+    var newPlaylist by remember { mutableStateOf("") }
+
+    BackHandler(onBack = onClose)
     Surface(Modifier.fillMaxSize(), color = Color(0xFF101014)) {
         Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                IconButton(onClick = onClose) { Icon(Icons.Rounded.ExpandLess, null) }
-                IconButton(onClick = { library.toggle(song); refresh() }) {
-                    Icon(if (saved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, null,
-                        tint = if (saved) Color(0xFF0A84FF) else Color.White)
-                }
+                IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, null, tint = Color.White) }
+                Text("Now Playing", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.size(48.dp))
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(16.dp))
             Artwork(song.thumbnail, 260.dp)
             Spacer(Modifier.height(24.dp))
             Text(song.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -417,15 +485,77 @@ fun FullPlayer(library: Library, controller: PlayerController, onClose: () -> Un
                 Text(ms(controller.duration), color = Color.Gray, fontSize = 11.sp)
             }
             Spacer(Modifier.height(24.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                IconButton(onClick = { controller.previous() }) { Icon(Icons.Rounded.SkipPrevious, null, Modifier.size(32.dp)) }
-                IconButton(onClick = { controller.toggle() }) {
-                    Icon(if (controller.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, Modifier.size(48.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                IconButton(onClick = { library.toggle(song); refresh() }) {
+                    Icon(
+                        if (saved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        "Save", tint = if (saved) Color(0xFF0A84FF) else Color.White,
+                    )
                 }
-                IconButton(onClick = { controller.next() }) { Icon(Icons.Rounded.SkipNext, null, Modifier.size(32.dp)) }
+                IconButton(onClick = { controller.previous() }) {
+                    Icon(Icons.Rounded.SkipPrevious, null, Modifier.size(32.dp), tint = Color.White)
+                }
+                IconButton(onClick = { controller.toggle() }) {
+                    Icon(
+                        if (controller.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        null, Modifier.size(48.dp), tint = Color.White,
+                    )
+                }
+                IconButton(onClick = { controller.next() }) {
+                    Icon(Icons.Rounded.SkipNext, null, Modifier.size(32.dp), tint = Color.White)
+                }
+                IconButton(onClick = { addDialog = true }) {
+                    Icon(Icons.Rounded.Add, "Add to playlist", tint = Color.White)
+                }
             }
             controller.error?.let { Text(it, color = Color.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp)) }
         }
+    }
+
+    if (addDialog) {
+        val playlists = library.playlists()
+        AlertDialog(
+            onDismissRequest = { addDialog = false },
+            title = { Text("Add to playlist") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = newPlaylist,
+                        onValueChange = { newPlaylist = it },
+                        label = { Text("New playlist") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(onClick = {
+                        if (newPlaylist.isNotBlank()) {
+                            library.createPlaylist(newPlaylist.trim())
+                            library.addToPlaylist(newPlaylist.trim(), song)
+                            newPlaylist = ""
+                            refresh()
+                            addDialog = false
+                        }
+                    }) { Text("Create and add") }
+                    LazyColumn {
+                        items(playlists) { pl ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    library.addToPlaylist(pl.name, song); refresh(); addDialog = false
+                                }.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.PlaylistPlay, null, tint = Color(0xFF0A84FF))
+                                Spacer(Modifier.width(12.dp))
+                                Text(pl.name)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { addDialog = false }) { Text("Done") } },
+        )
     }
 }
 
